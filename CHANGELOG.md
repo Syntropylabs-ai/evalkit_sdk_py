@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.10 — unreleased (set the date at publish)
+
+A voice bot that pauses when the caller cuts in, then talks on over the caller, is scored as not having
+stopped.
+
+### Fixed
+- Voice interruption stop time, `analysis.version` `timing-v3` (CONTRACT section 5). A speech segment
+  ends after 300 ms of quiet, so a bot that ignored a planned interruption but paused about 300 ms and
+  then talked on over the caller's line scored as stopped at its pause, and what it said after the pause
+  counted as talk-over. Speech the bot starts again while the caller's interrupting line is still going
+  now means it did not stop: `interruption_stop_ms` runs to the end of that speech, as for a bot that
+  talked straight through, the turn records `interruption_resumed: true`, and that speech counts in
+  `interruption_overlap_ms` instead of `talk_over_ms` and `talk_over_count`. A bot that stops and speaks
+  again only after the caller's line has ended is scored as before: what it says then is its reply. A
+  bot that was silent when the caller cut in still has no stop time, and speech it starts over the line
+  is still talk-over. Every other figure is unchanged. The scorecard and the `voice.call` span's
+  `evalkit.voice.v1.analysis_version` say `timing-v3`.
+
+### Changed
+- The package's PyPI summary names tracing, simulation, evaluation and voice bot tests; `voice` and
+  `pipecat` join its keywords, and its links add the source, this changelog and the issue tracker.
+
 ## 0.3.9 — 2026-11-21
 
 Voice tests need nothing saved in the console: the callers can be written for you from what your bot
