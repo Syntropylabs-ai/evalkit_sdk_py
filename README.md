@@ -1366,7 +1366,7 @@ evalkit coding uninstall --vendor codex
 - `--key`: your subscription key. Without it, `install` uses `EVALKIT_API_KEY` or the stored key.
 - `--endpoint`: the OTLP endpoint. It defaults to the stored endpoint, else `https://api.syntropylabs.ai/v1/otlp`.
 - `--tenant`: the tenant id that `doctor` reads traces back with. It is optional. See [Check the setup](#check-the-setup).
-- `--scope user|project`: `project` writes into the current directory.
+- `--scope user|project`: `project` writes into the current directory. A file there that receives the key must be one git leaves out of commits: see [Where the key goes](#where-the-key-goes). Codex has no project install.
 - `--capture minimal|full`: whether prompt, reply and tool text leave your machine. It defaults to the stored mode, else `minimal`.
 - `--no-traces`: send log events only. Spans are on by default wherever the vendor has them.
 - `--no-subagents`: for Claude Code, write no hooks at all.
@@ -1382,6 +1382,18 @@ The options are `--session <thread id>`, `--last N`, `--since <ISO>`, `--all`, `
 ### Where the configuration is stored
 
 The key and endpoint are stored once in `~/.config/evalkit/config.env`, with mode 0600. `~/.config/evalkit/state.json` records exactly what was written. `uninstall` removes only that and restores any value it replaced. The key is never printed.
+
+#### Where the key goes
+
+The hooks of Cursor, Windsurf and OpenCode read the key from `config.env`, so their files hold none. Claude Code, Codex and Gemini CLI read it from their own settings, so `install` also writes it into one file of theirs:
+
+| Vendor | User scope | `--scope project` |
+|---|---|---|
+| `claude-code` | `~/.claude/settings.json` | `.claude/settings.local.json`, never the shared `.claude/settings.json` |
+| `codex` | `~/.codex/config.toml` | refused: Codex ignores `[otel]` in a project's `.codex/config.toml` |
+| `gemini-cli` | `~/.gemini/.env` | `.gemini/.env` |
+
+Every file that holds the key ends up mode 0600, whatever its mode was before, and `install` prints one `key stored in <file> (mode 0600)` line per file, with `was 0644` when it tightened one. In a project inside a git repository, the file must be one git leaves out: `install` refuses a file git already tracks (untrack it, or install with `--scope user`), and adds one it does not ignore yet to the repository's own `.git/info/exclude`, which is never committed. A reinstall at project scope takes the key back out of a shared `.claude/settings.json` that an earlier version wrote, and says so: if that file was ever committed, rotate the key.
 
 ### What you get per vendor
 
@@ -1405,7 +1417,9 @@ The key and endpoint are stored once in `~/.config/evalkit/config.env`, with mod
 
 #### Claude Code
 
-`install` writes `env` keys into `~/.claude/settings.json`, or `.claude/settings.json` with `--scope project`. The same file drives the VS Code and JetBrains versions.
+`install` writes `env` keys into `~/.claude/settings.json`, or `.claude/settings.local.json` with `--scope project`. The same file drives the VS Code and JetBrains versions.
+
+Claude Code 2.1.282 and later ignore the telemetry variables in a project's settings files, `settings.local.json` included, and read them only from user or managed settings, the shell or `--settings`. A project install then adds the agent hooks only, and `install` says so; use the user scope to trace Claude Code's own spans and events.
 
 - Always: `CLAUDE_CODE_ENABLE_TELEMETRY`, `OTEL_*_EXPORTER=otlp`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, the endpoint, an `Authorization=Bearer` header and the resource attribute `evalkit.vendor=claude-code`.
 - For span mode, which is on by default: `CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1`, `OTEL_TRACES_EXPORTER=otlp` and `OTEL_TRACES_EXPORT_INTERVAL=1000`. `--no-traces` removes these three.
@@ -1419,7 +1433,7 @@ Unless you pass `--no-subagents`, `install` also adds `PostToolUse` and `Subagen
 
 #### Codex
 
-`install` writes an `[otel]` table between `# evalkit-managed-begin/end` markers in `~/.codex/config.toml`, or `.codex/config.toml` with `--scope project`. The table points the log, trace and metrics exporters at `<endpoint>/v1/{logs,traces,metrics}`. `--no-traces` writes `trace_exporter = "none"`. `install` refuses to run if an `[otel]` table already exists outside the markers.
+`install` writes an `[otel]` table between `# evalkit-managed-begin/end` markers in `~/.codex/config.toml`. Codex reads `[otel]` only from there and ignores it in a project's `.codex/config.toml`, so `--scope project` is refused for Codex. The table points the log, trace and metrics exporters at `<endpoint>/v1/{logs,traces,metrics}`. `--no-traces` writes `trace_exporter = "none"`. `install` refuses to run if an `[otel]` table already exists outside the markers.
 
 With `--capture full`, `install` also merges `Stop` and `SessionEnd` hook entries into `~/.codex/hooks.json` and leaves any other hook alone. `Stop` has a 5-second timeout. `SessionEnd` has 3 seconds, because Codex clamps that event to 3.
 
@@ -1433,7 +1447,7 @@ Codex marks a newly written hook as untrusted and asks you to review it before i
 
 #### Gemini CLI
 
-`install` writes a `telemetry` block into `~/.gemini/settings.json`. It sets `otlpProtocol: http`, sets `traces: true` unless you pass `--no-traces`, and leaves `logPrompts` false unless you pass `--capture full`. It also writes the `OTEL_EXPORTER_OTLP_HEADERS` line between `# evalkit-begin/end` markers in `~/.gemini/.env`.
+`install` writes a `telemetry` block into `~/.gemini/settings.json`. It sets `otlpProtocol: http`, sets `traces: true` unless you pass `--no-traces`, and leaves `logPrompts` false unless you pass `--capture full`. It also writes the `OTEL_EXPORTER_OTLP_HEADERS` line between `# evalkit-begin/end` markers in `~/.gemini/.env`. With `--scope project`, both go into the project's `.gemini/`, and `.gemini/.env`, which holds the key, is kept out of git.
 
 Gemini CLI sends its own spans, with `gen_ai.operation.name` set to `agent_call`, `llm_call` or `tool_call`. It also sends `gemini_cli.*` events, correlated by `prompt_id`.
 

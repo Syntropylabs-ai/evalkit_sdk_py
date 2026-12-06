@@ -550,7 +550,7 @@ class TestInstallerStateFixes(unittest.TestCase):
             run(["coding", "install", "--vendor", "claude-code", "--key", KEY], home)
             run(["coding", "install", "--vendor", "claude-code", "--scope", "project"], home, cwd=project)
             user_settings = Path(home) / ".claude" / "settings.json"
-            project_settings = Path(project) / ".claude" / "settings.json"
+            project_settings = Path(project) / ".claude" / "settings.local.json"
             state = json.loads((Path(home) / ".config" / "evalkit" / "state.json").read_text())
             self.assertEqual(sorted(state["vendors"]["claude-code"]["files"]), sorted([str(user_settings), str(project_settings)]))
             run(["coding", "uninstall", "--vendor", "claude-code"], home)
@@ -865,3 +865,206 @@ class TestHookVendorMigration(unittest.TestCase):
             self.assertEqual(len(json.loads(path.read_text())["hooks"]), len(WINDSURF_EVENTS))
             run(["coding", "uninstall", "--vendor", "windsurf"], home)
             self.assertEqual(json.loads(path.read_text()), {})
+
+
+def _git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+
+
+def _git_repo(path):
+    _git(path, "init", "-q")
+    _git(path, "config", "user.email", "t@example.com")
+    _git(path, "config", "user.name", "t")
+    _git(path, "config", "core.excludesFile", os.devnull)
+
+
+def _untracked(repo):
+    return _git(repo, "status", "--porcelain", "--untracked-files=all").stdout
+
+
+def _install_capturing_stderr(argv, home, cwd=None):
+    import contextlib
+
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        code, out = run(argv, home, cwd=cwd)
+    return code, out, err.getvalue()
+
+
+def _mode(path):
+    return stat.S_IMODE(Path(path).stat().st_mode)
+
+
+@unittest.skipUnless(subprocess.run(["git", "--version"], capture_output=True).returncode == 0, "needs git")
+class TestKeyStaysOutOfTheRepository(unittest.TestCase):
+    """A project install must never leave the subscription key where a commit can take it."""
+
+    def test_claude_project_scope_writes_the_key_to_the_local_settings_file_only(self):
+        with TemporaryDirectory() as home, TemporaryDirectory() as project:
+            _git_repo(project)
+            code, out = run(["coding", "install", "--vendor", "claude-code", "--key", KEY, "--scope", "project"], home, cwd=project)
+            self.assertEqual(code, 0, out)
+            shared = Path(project) / ".claude" / "settings.json"
+            local = Path(project) / ".claude" / "settings.local.json"
+            self.assertFalse(shared.exists())
+            env = json.loads(local.read_text())["env"]
+            self.assertEqual(env["OTEL_EXPORTER_OTLP_HEADERS"], f"Authorization=Bearer {KEY}")
+            self.assertEqual(_mode(local), 0o600)
+            self.assertEqual(_git(project, "check-ignore", "-q", ".claude/settings.local.json").returncode, 0)
+            self.assertNotIn("settings.local.json", _untracked(project))
+            self.assertIn(f"key stored in {local}", out)
+            self.assertIn(".git/info/exclude", out)
+            self.assertIn("2.1.282", out)
+            self.assertNotIn(KEY, out)
+
+    def test_an_already_ignored_local_settings_file_is_left_to_the_repository_rules(self):
+        with TemporaryDirectory() as home, TemporaryDirectory() as project:
+            _git_repo(project)
+            Path(project, ".gitignore").write_text(".claude/settings.local.json\n")
+            code, out = run(["coding", "install", "--vendor", "claude-code", "--key", KEY, "--scope", "project"], home, cwd=project)
+            self.assertEqual(code, 0, out)
+            self.assertNotIn("evalkit", (Path(project) / ".git" / "info" / "exclude").read_text())
+            self.assertIn("git already ignores it", out)
+
+    def test_a_tracked_key_file_is_refused_and_left_untouched(self):
+        with TemporaryDirectory() as home, TemporaryDirectory() as project:
+            _git_repo(project)
+            local = Path(project) / ".claude" / "settings.local.json"
+            local.parent.mkdir()
+            local.write_text('{"model": "opus"}\n')
+            _git(project, "add", "-f", ".claude/settings.local.json")
+            _git(project, "commit", "-q", "-m", "local settings")
+            code, out, err = _install_capturing_stderr(["coding", "install", "--vendor", "claude-code", "--key", KEY, "--scope", "project"], home, cwd=project)
+            self.assertEqual(code, 1, out)
+            self.assertIn("git tracks", err)
+            self.assertEqual(local.read_text(), '{"model": "opus"}\n')
+            self.assertFalse((Path(home) / ".config" / "evalkit" / "config.env").exists())
+
+    def test_reinstall_moves_the_key_out_of_a_shared_settings_file_an_earlier_install_wrote(self):
+        with TemporaryDirectory() as home, TemporaryDirectory() as project:
+            _git_repo(project)
+            shared = Path(project) / ".claude" / "settings.json"
+            shared.parent.mkdir()
+            shared.write_text(json.dumps({"permissions": {"allow": ["Bash(npm test)"]}}))
+            from evalkit_cli.config import ConfigStore, SharedConfig
+            from evalkit_cli.vendors import ClaudeCodeInstaller, InstallOptions
+
+            # What an install before this fix left behind: the key in the shared file.
+            store = ConfigStore(Path(home))
+            installer = ClaudeCodeInstaller(Path(home))
+            installer.target = lambda opts, home: shared
+            cfg = SharedConfig(key=KEY)
+            state, _ = installer.install(cfg, InstallOptions(scope="user", cwd=Path(project)))
+            store.save(cfg)
+            saved = store.load_state()
+            saved.vendors["claude-code"] = {"scope": "project", "files": state.files, "capture": "minimal", "traces": True}
+            store.save_state(saved)
+            self.assertIn(KEY, shared.read_text())
+
+            code, out = run(["coding", "install", "--vendor", "claude-code", "--scope", "project"], home, cwd=project)
+            self.assertEqual(code, 0, out)
+            self.assertNotIn(KEY, shared.read_text())
+            self.assertEqual(json.loads(shared.read_text()), {"permissions": {"allow": ["Bash(npm test)"]}})
+            self.assertIn("rotate", out)
+            self.assertIn(KEY, (Path(project) / ".claude" / "settings.local.json").read_text())
+            files = json.loads((Path(home) / ".config" / "evalkit" / "state.json").read_text())["vendors"]["claude-code"]["files"]
+            self.assertEqual(list(files), [str(Path(project) / ".claude" / "settings.local.json")])
+
+    def test_codex_project_scope_is_refused(self):
+        with TemporaryDirectory() as home, TemporaryDirectory() as project:
+            _git_repo(project)
+            code, out, err = _install_capturing_stderr(["coding", "install", "--vendor", "codex", "--key", KEY, "--scope", "project", "--capture", "full"], home, cwd=project)
+            self.assertEqual(code, 1, out)
+            self.assertIn("--scope user", err)
+            self.assertFalse((Path(project) / ".codex").exists())
+
+    def test_gemini_project_env_file_is_kept_out_of_git(self):
+        with TemporaryDirectory() as home, TemporaryDirectory() as project:
+            _git_repo(project)
+            code, out = run(["coding", "install", "--vendor", "gemini-cli", "--key", KEY, "--scope", "project"], home, cwd=project)
+            self.assertEqual(code, 0, out)
+            env = Path(project) / ".gemini" / ".env"
+            self.assertIn(KEY, env.read_text())
+            self.assertEqual(_mode(env), 0o600)
+            self.assertNotIn(KEY, (Path(project) / ".gemini" / "settings.json").read_text())
+            self.assertNotIn(".gemini/.env", _untracked(project))
+            self.assertIn(f"key stored in {env}", out)
+
+    def test_hook_only_vendors_say_the_key_is_in_the_shared_config_only(self):
+        with TemporaryDirectory() as home, TemporaryDirectory() as project:
+            _git_repo(project)
+            code, out = run(["coding", "install", "--vendor", "cursor", "--key", KEY, "--scope", "project"], home, cwd=project)
+            self.assertEqual(code, 0, out)
+            self.assertNotIn(KEY, (Path(project) / ".cursor" / "hooks.json").read_text())
+            self.assertIn(f"key stored in {Path(home) / '.config' / 'evalkit' / 'config.env'} (mode 0600)", out)
+            self.assertNotIn(f"key stored in {Path(project)}", out)
+
+
+class TestKeyFileModes(unittest.TestCase):
+    """Every file that receives the key ends up readable by its owner only, whatever it was before."""
+
+    def test_a_world_readable_claude_settings_file_ends_up_0600_and_the_install_says_so(self):
+        with TemporaryDirectory() as home:
+            settings = Path(home) / ".claude" / "settings.json"
+            settings.parent.mkdir()
+            settings.write_text('{"theme": "dark"}\n')
+            os.chmod(settings, 0o644)
+            code, out = run(["coding", "install", "--vendor", "claude-code", "--key", KEY], home)
+            self.assertEqual(code, 0, out)
+            self.assertEqual(_mode(settings), 0o600)
+            self.assertIn(f"key stored in {settings} (mode 0600, was 0644)", out)
+            self.assertEqual(json.loads(settings.read_text())["theme"], "dark")
+
+    def test_a_world_readable_codex_config_ends_up_0600(self):
+        with TemporaryDirectory() as home:
+            cfg = Path(home) / ".codex" / "config.toml"
+            cfg.parent.mkdir()
+            cfg.write_text('model = "gpt-5"\n')
+            os.chmod(cfg, 0o644)
+            code, out = run(["coding", "install", "--vendor", "codex", "--key", KEY], home)
+            self.assertEqual(code, 0, out)
+            self.assertEqual(_mode(cfg), 0o600)
+            self.assertIn(f"key stored in {cfg} (mode 0600, was 0644)", out)
+
+    def test_a_world_readable_gemini_env_file_ends_up_0600(self):
+        with TemporaryDirectory() as home:
+            env = Path(home) / ".gemini" / ".env"
+            env.parent.mkdir()
+            env.write_text("GEMINI_API_KEY=abc\n")
+            os.chmod(env, 0o644)
+            code, out = run(["coding", "install", "--vendor", "gemini-cli", "--key", KEY], home)
+            self.assertEqual(code, 0, out)
+            self.assertEqual(_mode(env), 0o600)
+            self.assertIn(f"key stored in {env} (mode 0600, was 0644)", out)
+
+    def test_the_shared_config_is_never_written_with_a_wider_mode(self):
+        from evalkit_cli.config import ConfigStore, SharedConfig
+
+        with TemporaryDirectory() as home:
+            store = ConfigStore(Path(home))
+            store.dir.mkdir(parents=True)
+            path = store.dir / "config.env"
+            path.write_text("EVALKIT_API_KEY=old\n")
+            os.chmod(path, 0o644)
+            seen = []
+            real_write = Path.write_text
+
+            def spy(self, *a, **kw):
+                if self == path:
+                    seen.append("direct write")
+                return real_write(self, *a, **kw)
+
+            from unittest import mock
+
+            with mock.patch.object(Path, "write_text", spy):
+                store.save(SharedConfig(key=KEY))
+            self.assertEqual(seen, [], "config.env must be replaced atomically, never written in place")
+            self.assertEqual(_mode(path), 0o600)
+            self.assertIn(KEY, path.read_text())
+
+    def test_a_dry_run_names_where_the_key_would_go_and_writes_nothing(self):
+        with TemporaryDirectory() as home:
+            code, out = run(["coding", "install", "--vendor", "claude-code", "--key", KEY, "--dry-run"], home)
+            self.assertEqual(code, 0, out)
+            self.assertIn(f"key would be stored in {Path(home) / '.claude' / 'settings.json'} (mode 0600)", out)
+            self.assertFalse((Path(home) / ".claude").exists())
