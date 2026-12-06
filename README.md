@@ -1145,9 +1145,9 @@ evalkit eval gate <runId>                           # re-read the gate of a run 
 | `0` | `gate_result["passed"]` is `True`. |
 | `1` | It is `False`. |
 | `2` | Undecided: it is `None`, or the run had no gate. Pass `--allow-undecided` to exit with `0` here. |
-| `3` | The run could not be made or read, for example because of a bad config, an HTTP error or a missing key. |
+| `3` | Anything that is not a verdict: the run could not be made or read (a bad config, an HTTP error, a missing key, a usage error), or the eval module crashed (an import, its `eval()`, the task). |
 
-Any other exception is not caught, so Python ends the command with a traceback and exit code 1.
+`1` and `2` only ever mean a verdict, so a CI step never reads a crash as a failed gate, or as an undecided one it may let through. On a crash the command prints the traceback and then `evalkit eval: <target> raised <Error>: <message> (exit 3)`. The command puts the module's own folder on the import path, not the current directory: a module that imports from the repository root needs `PYTHONPATH=.`, and the message says so when an import is missing.
 
 `eval.json` holds the `Eval()` arguments in camelCase, so the same file works with the TypeScript CLI. The keys are `name`, `evaluators`, `collections`, `gate`, `judgeModel`, `baselineJobId`, `autoBaseline`, `hyperparameters`, `batchSize` and `timeoutMs`. The Python CLI also accepts `judgeModelConfigId`, `timeout` in seconds, and the snake_case names. An unknown key is an error.
 

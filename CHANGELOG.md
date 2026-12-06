@@ -22,6 +22,11 @@ every file that holds the key is readable by its owner only.
   contains any of them, case-insensitively, fails that check. The key was ignored, so a `simulate_user()`
   scenario whose only constraint is a forbidden term scored 1.0 whatever the bot said, a bot that printed
   its instructions included. A scenario is scored on every turn's reply, so a term said in any turn counts.
+- `evalkit eval run` and `evalkit eval gate` exit 3, the error code, when the eval module crashes (an
+  import, its `eval()`, the task) and on a usage error, and print the traceback and the exception. A crash
+  ended with Python's exit code 1, the failed-gate code, and a usage error with argparse's 2, the undecided
+  code, so a CI step read either as a verdict. A missing import says that the module's folder is on the
+  import path and the current directory is not (`PYTHONPATH=.`). The TypeScript CLI already exited 3.
 
 ### Security
 - `evalkit coding install --scope project` keeps the subscription key out of the repository. Claude Code's

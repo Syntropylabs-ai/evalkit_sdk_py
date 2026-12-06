@@ -76,7 +76,8 @@ def _parser() -> argparse.ArgumentParser:
     eval_actions = evaluation.add_subparsers(dest="action", required=True)
     run = eval_actions.add_parser(
         "run",
-        help="run Eval() from eval.json or module.py[:attr]; exit 0 passed, 1 failed, 2 undecided, 3 error",
+        help="run Eval() from eval.json or module.py[:attr]; exit 0 passed, 1 failed, 2 undecided, "
+        "3 error (a bad setup, the service, or a crash in the eval module)",
     )
     run.add_argument("target", help="eval.json, or module.py[:attr] / package.module[:attr] (attr defaults to 'eval')")
     _eval_flags(run)
@@ -269,7 +270,15 @@ def main(argv: Optional[List[str]] = None, home: Optional[Path] = None, out=None
         from evalkit.voicetest.cli import main as voice_test_main
 
         return voice_test_main(argv[1:], prog="evalkit voice-test", out=out)
-    args = _parser().parse_args(argv)
+    try:
+        args = _parser().parse_args(argv)
+    except SystemExit as exc:
+        # argparse ends a usage error with 2, which `evalkit eval` reserves for an undecided gate.
+        if argv[:1] == ["eval"] and exc.code == 2:
+            from .evaluation import EXIT_ERROR
+
+            return EXIT_ERROR
+        raise
     store = ConfigStore(home)
     if args.command == "eval":
         from .evaluation import cmd_eval_gate, cmd_eval_run

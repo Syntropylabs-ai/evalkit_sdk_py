@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+import traceback
 import urllib.error
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,9 @@ from .otlp import read_base
 EXIT_PASSED = 0
 EXIT_FAILED = 1
 EXIT_UNDECIDED = 2
+# Anything that is not a verdict: a bad setup, the service, or a crash in the eval module or the
+# CLI. It must never share a code with a verdict, or a CI step would read a crash as a failed gate
+# (1) or, with a check that tolerates an undecided run, as one it may let through (2).
 EXIT_ERROR = 3
 
 DEFAULT_ATTR = "eval"
@@ -316,6 +320,18 @@ def _http_detail(exc: urllib.error.HTTPError) -> str:
     return f"HTTP {exc.code}: {text[:300] or exc.reason}"
 
 
+def _crashed(what: str, exc: BaseException) -> int:
+    traceback.print_exc(file=sys.stderr)
+    hint = ""
+    if isinstance(exc, ModuleNotFoundError) and re.search(r"\.py(:|$)", what):
+        hint = (
+            "; the module's own folder is on the import path but the current directory is not, "
+            "so run with PYTHONPATH=. when it imports from there"
+        )
+    print(f"evalkit eval: {what} raised {type(exc).__name__}: {exc}{hint} (exit {EXIT_ERROR})", file=sys.stderr)
+    return EXIT_ERROR
+
+
 def _finish(report: RunReport, args: Any, out) -> int:
     code = exit_code(report.passed, args.allow_undecided)
     if args.json:
@@ -349,6 +365,8 @@ def cmd_eval_run(args: Any, store: ConfigStore, out) -> int:
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"evalkit eval: the run failed ({exc})", file=sys.stderr)
         return EXIT_ERROR
+    except Exception as exc:
+        return _crashed(args.target, exc)
     finally:
         if args.json:
             if quiet_before is None:
@@ -381,6 +399,8 @@ def cmd_eval_gate(args: Any, store: ConfigStore, out) -> int:
     except (OSError, ValueError) as exc:
         print(f"evalkit eval: could not read run {args.run_id} ({exc})", file=sys.stderr)
         return EXIT_ERROR
+    except Exception as exc:
+        return _crashed(f"reading run {args.run_id}", exc)
     if not isinstance(body, Mapping):
         print(f"evalkit eval: run {args.run_id} answered with no JSON object", file=sys.stderr)
         return EXIT_ERROR
