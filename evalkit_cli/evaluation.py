@@ -38,6 +38,7 @@ SPEC_KEYS = (
     "auto_baseline",
     "batch_size",
     "timeout",
+    "revision",
 )
 
 _CAMEL = re.compile(r"(?<!^)(?=[A-Z])")

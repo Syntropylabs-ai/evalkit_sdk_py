@@ -27,6 +27,12 @@ every file that holds the key is readable by its owner only.
   ended with Python's exit code 1, the failed-gate code, and a usage error with argparse's 2, the undecided
   code, so a CI step read either as a verdict. A missing import says that the module's folder is on the
   import path and the current directory is not (`PYTHONPATH=.`). The TypeScript CLI already exited 3.
+- A retried pull request is compared with main's run, not with its own earlier failing run. `Eval()` sends
+  `revision`, the commit and pull request it runs on, read from the CI (`GITHUB_SHA` and
+  `GITHUB_REF=refs/pull/<n>/merge`; GitLab's `CI_COMMIT_SHA` and `CI_MERGE_REQUEST_IID`), and the server
+  leaves runs of the same commit or pull request, and runs whose gate failed, out of its automatic
+  baseline. `revision=` sets it by hand and `revision={}` sends none; `eval.json` takes `revision` too. A
+  server older than the field ignores it.
 
 ### Security
 - `evalkit coding install --scope project` keeps the subscription key out of the repository. Claude Code's

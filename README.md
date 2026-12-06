@@ -1001,6 +1001,8 @@ for row in result.results:
 
 `task` turns a row into an output. Leave it out when the rows already have an `output`. `Eval()` also takes `judge_model_config_id`, `auto_baseline`, `hyperparameters`, `batch_size` (default 200), `timeout` (default 600 seconds) and `api_url`.
 
+Without `baseline_job_id`, the server picks the baseline itself: the newest official run on the same rows, else the newest completed run on them. It never picks a run whose gate failed, nor a run of the same commit or pull request as this one. `Eval()` sends that as `revision`, read from the CI: `GITHUB_SHA` and, on a pull request, the number in `GITHUB_REF` (`refs/pull/<n>/merge`) on GitHub Actions; `CI_COMMIT_SHA` and `CI_MERGE_REQUEST_IID` on GitLab. Pass `revision={"commit": "<sha>", "pullRequest": "42"}` to set it yourself, or `revision={}` to send none. A retried pull request is then compared with main's run, not with its own earlier one. A server older than this field ignores it.
+
 ### Evaluators and collections by id
 
 Every evaluator on the Evaluators page has an id, whether it comes from the gallery or is your own. So does every collection, and the Use in code button on either one copies its id. Put rule ids in `evaluators` and collection ids in `collections`. They mix freely with each other and with local scorers:
@@ -1149,7 +1151,7 @@ evalkit eval gate <runId>                           # re-read the gate of a run 
 
 `1` and `2` only ever mean a verdict, so a CI step never reads a crash as a failed gate, or as an undecided one it may let through. On a crash the command prints the traceback and then `evalkit eval: <target> raised <Error>: <message> (exit 3)`. The command puts the module's own folder on the import path, not the current directory: a module that imports from the repository root needs `PYTHONPATH=.`, and the message says so when an import is missing.
 
-`eval.json` holds the `Eval()` arguments in camelCase, so the same file works with the TypeScript CLI. The keys are `name`, `evaluators`, `collections`, `gate`, `judgeModel`, `baselineJobId`, `autoBaseline`, `hyperparameters`, `batchSize` and `timeoutMs`. The Python CLI also accepts `judgeModelConfigId`, `timeout` in seconds, and the snake_case names. An unknown key is an error.
+`eval.json` holds the `Eval()` arguments in camelCase, so the same file works with the TypeScript CLI. The keys are `name`, `evaluators`, `collections`, `gate`, `judgeModel`, `baselineJobId`, `autoBaseline`, `hyperparameters`, `batchSize` and `timeoutMs`. The Python CLI also accepts `judgeModelConfigId`, `timeout` in seconds, `revision`, and the snake_case names. An unknown key is an error.
 
 The rows go either inline as `data` or in a file named by `dataFile`. The file is a `.jsonl` file of rows, a `.json` array, or a JSON object with a `rows` array, and its path is resolved relative to the config. The rows must already contain their outputs:
 
