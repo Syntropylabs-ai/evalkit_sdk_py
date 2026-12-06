@@ -18,6 +18,10 @@ every file that holds the key is readable by its owner only.
   bot that was silent when the caller cut in still has no stop time, and speech it starts over the line
   is still talk-over. Every other figure is unchanged. The scorecard and the `voice.call` span's
   `evalkit.voice.v1.analysis_version` say `timing-v3`.
+- `evaluate()` checks `forbidden_terms` (or `forbiddenTerms`) in `constraint_compliance`: an output that
+  contains any of them, case-insensitively, fails that check. The key was ignored, so a `simulate_user()`
+  scenario whose only constraint is a forbidden term scored 1.0 whatever the bot said, a bot that printed
+  its instructions included. A scenario is scored on every turn's reply, so a term said in any turn counts.
 
 ### Security
 - `evalkit coding install --scope project` keeps the subscription key out of the repository. Claude Code's

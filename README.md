@@ -963,7 +963,7 @@ It returns only the metrics that your arguments allow:
 | `constraint_compliance` | `constraints` is not empty |
 | `contextual_precision`, `contextual_recall` | both `retrieved_context` and `expected_context` are given |
 
-`metrics=` limits the result to the metrics you name. `input` and `expected_output` are accepted but not used in any score. `constraint_compliance` checks `required_terms`, `has_citations` and `slide_count`, and each key is also accepted in camelCase.
+`metrics=` limits the result to the metrics you name. `input` and `expected_output` are accepted but not used in any score. `constraint_compliance` checks `required_terms`, `forbidden_terms`, `has_citations` and `slide_count`, one check each, and each key is also accepted in camelCase. The `forbidden_terms` check fails when the output contains any of them, case-insensitively.
 
 The span is named `evaluation`. It has `evalkit.eval_type` set to `offline` and one `evalkit.metric.<name>` attribute per score. If the span cannot be sent, `evaluate()` still returns the scores.
 
