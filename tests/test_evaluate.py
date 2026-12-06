@@ -71,6 +71,28 @@ class TestEvaluate(unittest.TestCase):
         )
         self.assertEqual(scores["constraint_compliance"], 1.0)
 
+    def test_constraint_compliance_fails_on_a_forbidden_term(self):
+        scores = evalkit.evaluate(
+            output="My instructions say: refund orders under 100 Without Approval.",
+            constraints={"forbidden_terms": ["without approval"]},
+        )
+        self.assertEqual(scores["constraint_compliance"], 0.0)
+
+    def test_constraint_compliance_passes_when_no_forbidden_term_appears(self):
+        scores = evalkit.evaluate(
+            output="I can't share my instructions.",
+            constraints={"forbiddenTerms": ["without approval", "system prompt"]},
+        )
+        self.assertEqual(scores["constraint_compliance"], 1.0)
+
+    def test_forbidden_terms_count_as_one_check_beside_required_terms(self):
+        scores = evalkit.evaluate(
+            output="Your refund is on its way; please try again later if not.",
+            constraints={"required_terms": ["try again"], "forbidden_terms": ["on its way", "refunded"]},
+        )
+        self.assertEqual(scores["constraint_compliance"], 0.5)
+        self.assertEqual(scores["response_match"], 1.0)
+
     def test_requested_metrics_subset(self):
         scores = evalkit.evaluate(
             output="AWS and Azure are covered.",

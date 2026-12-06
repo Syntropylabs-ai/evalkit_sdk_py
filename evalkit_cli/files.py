@@ -6,6 +6,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+GIT_TIMEOUT_S = 10
+
 
 class MalformedFile(Exception):
     pass
@@ -43,8 +45,89 @@ def write_atomic(path: Path, text: str, mode: Optional[int] = None) -> None:
         raise
 
 
-def write_json(path: Path, data: Dict[str, Any]) -> None:
-    write_atomic(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+def write_json(path: Path, data: Dict[str, Any], mode: Optional[int] = None) -> None:
+    write_atomic(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", mode=mode)
+
+
+def file_mode(path: Path) -> Optional[int]:
+    try:
+        return os.stat(path).st_mode & 0o777
+    except OSError:
+        return None
+
+
+def _git(cwd: Path, *args: str) -> Any:
+    import subprocess
+
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        timeout=GIT_TIMEOUT_S,
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+    )
+
+
+def _ignore_pattern(rel: str) -> str:
+    escaped = "".join(f"\\{ch}" if ch in "*?[\\" else ch for ch in rel)
+    return "/" + escaped
+
+
+def keep_out_of_git(path: Path, dry_run: bool) -> Optional[str]:
+    """Make sure git leaves `path`, a file about to receive the subscription key, out of commits.
+
+    Returns a note for the install output, or None when the file is not inside a git work tree.
+    A file git does not ignore yet gets an entry in the repository's own `info/exclude`, which is
+    never committed or pushed, so the guarantee does not depend on the team's `.gitignore`.
+    Raises RuntimeError when git already tracks the file: no ignore rule keeps a tracked file out
+    of the next commit, so the key must not go there.
+    """
+    # Imported here: the coding hooks load this module on every agent event and never call git.
+    import shutil
+    import subprocess
+
+    if shutil.which("git") is None:
+        return None
+    start = path.parent
+    while not start.exists() and start != start.parent:
+        start = start.parent
+    try:
+        top_run = _git(start, "rev-parse", "--show-toplevel")
+        if top_run.returncode != 0 or not top_run.stdout.strip():
+            return None
+        top = Path(os.path.realpath(top_run.stdout.strip()))
+        rel_path = Path(os.path.realpath(path))
+        try:
+            rel = rel_path.relative_to(top).as_posix()
+        except ValueError:
+            return None
+        if _git(top, "ls-files", "--error-unmatch", "--", f":(literal){rel}").returncode == 0:
+            raise RuntimeError(
+                f"git tracks {path}, so the subscription key would go into a commit; "
+                f"untrack it first (git rm --cached {rel}) or install with --scope user"
+            )
+        if _git(top, "check-ignore", "-q", "--", rel).returncode == 0:
+            return "git already ignores it"
+        exclude_run = _git(top, "rev-parse", "--git-path", "info/exclude")
+        if exclude_run.returncode != 0 or not exclude_run.stdout.strip():
+            return f"could not find the repository's info/exclude; add {rel} to .gitignore yourself"
+        exclude = Path(exclude_run.stdout.strip())
+        exclude = exclude if exclude.is_absolute() else top / exclude
+    except (OSError, subprocess.SubprocessError):
+        return f"could not ask git whether it ignores {path}; make sure it stays out of commits"
+    try:
+        shown = exclude.relative_to(top).as_posix()
+    except ValueError:
+        shown = str(exclude)
+    pattern = _ignore_pattern(rel)
+    if dry_run:
+        return f"would add {pattern} to {shown}, so git keeps it out of commits"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    existing = exclude.read_text() if exclude.exists() else ""
+    lead = "" if not existing or existing.endswith("\n") else "\n"
+    with exclude.open("a") as handle:
+        handle.write(f"{lead}# evalkit coding install: this file holds an EvalKit subscription key\n{pattern}\n")
+    return f"added {pattern} to {shown}, so git keeps it out of commits"
 
 
 def set_nested(data: Dict[str, Any], keys: List[str], value: Any) -> None:

@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "syntropylabs-evalkit"
-version = "0.3.9"
-description = "EvalKit Python SDK — LLM observability and tracing"
+version = "0.3.10"
+description = "EvalKit Python SDK for LLM tracing, agent simulation, evaluation and voice bot tests"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Syntropy Labs" }]
-keywords = ["llm", "observability", "tracing", "evaluation", "opentelemetry", "llm-as-judge", "agents", "claude-code", "openai", "anthropic", "ai"]
+keywords = ["llm", "observability", "tracing", "evaluation", "opentelemetry", "llm-as-judge", "agents", "claude-code", "openai", "anthropic", "ai", "voice", "pipecat"]
 dependencies = [
     "opentelemetry-sdk>=1.20.0",
     "opentelemetry-instrumentation>=0.41b0",
@@ -52,6 +52,9 @@ evalkit = "evalkit_cli.main:main"
 Homepage = "https://syntropylabs.ai"
 Documentation = "https://syntropylabs.ai/docs"
 Integrations = "https://syntropylabs.ai/integrations"
+Source = "https://github.com/Syntropylabs-ai/evalkit_sdk_py"
+Changelog = "https://github.com/Syntropylabs-ai/evalkit_sdk_py/blob/main/CHANGELOG.md"
+Issues = "https://github.com/Syntropylabs-ai/evalkit_sdk_py/issues"
 
 [project.optional-dependencies]
 openai = ["openai>=1.0.0"]

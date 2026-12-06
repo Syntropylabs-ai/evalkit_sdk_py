@@ -327,7 +327,7 @@ async def test_a_bot_finishing_before_the_interruption_point_is_answered_at_once
     assert 1900 <= line_start["t"] - line_end["t"] <= 2800
 
     card = analyze(result.out_dir)
-    assert card["analysis"] == {"version": "timing-v2"}
+    assert card["analysis"] == {"version": "timing-v3"}
     first, second = card["turns"]
     assert second["interruption_planned"] is True and second["interruption_status"] == "not_reached"
     assert second["interruption_stop_ms"] is None and second["interruption_bot_spoke_ms"] == missed["bot_spoke_ms"]

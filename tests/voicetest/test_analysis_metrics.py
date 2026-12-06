@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
 from evalkit.voicetest.analysis.intervals import gaps, normalize, percentile, subtract
 from evalkit.voicetest.analysis.metrics import (
+    ANALYSIS_VERSION,
     CallerLine,
     CallTimeline,
     Wait,
@@ -180,13 +183,94 @@ def test_an_interruption_the_bot_never_reached_is_scored_as_a_normal_turn():
     assert call["interruption_stop_p50_ms"] is None
 
 
-def test_a_bot_restarting_during_an_interruption_is_talk_over():
-    planned = {"planned_interruption": True, "after_bot_ms": 500}
+def test_the_analysis_version_is_timing_v3():
+    assert ANALYSIS_VERSION == "timing-v3"
+
+
+def _cut_in(bot, tol=0):
+    """Line 1, 3000-5000, cuts into the bot's answer to line 0; the bot answers line 1 at 5600."""
+    planned = {"planned_interruption": True, "after_bot_ms": 800, "interruption_status": "reached"}
     tl = _timeline([(1000, 2000, {}), (3000, 5000, planned)], duration=9000)
-    turns, _ = _one(tl, [(2500, 3200), (3800, 4200)])
-    t = turns[1]
-    assert t["interruption_stop_ms"] == 200
+    turns = compute_turns(tl, bot, tol)
+    return turns[1], compute_call(tl, bot, turns)
+
+
+def _scored(turn):
+    keys = ("interruption_stop_ms", "interruption_overlap_ms", "interruption_resumed", "talk_over_ms",
+            "talk_over_count", "caller_overlap_ms", "response_delay_ms")
+    return {key: turn[key] for key in keys}
+
+
+@pytest.mark.parametrize("pause_ms", [300, 350, 400])
+def test_a_bot_that_pauses_and_talks_on_over_the_cut_in_did_not_stop(pause_ms):
+    # The bot goes quiet 200 ms into the cut-in, long enough to end a segment, then talks on until 4600
+    # while the caller's line runs to 5000: it never gave the caller the floor.
+    t, call = _cut_in([(2000, 3200), (3200 + pause_ms, 4600), (5600, 6400)])
+    assert t["interruption_stop_ms"] == 1600
+    assert t["interruption_resumed"] is True
+    assert t["interruption_overlap_ms"] == 200 + (4600 - 3200 - pause_ms)
+    # The speech it went on with is the interruption's, not a talk-over of its own.
+    assert t["talk_over_ms"] == 0 and t["talk_over_count"] == 0
+    assert t["response_delay_ms"] == 600
+    assert call["interruption_stop_p50_ms"] == 1600 and call["talk_over_count"] == 0
+
+
+def test_a_bot_that_pauses_and_talks_on_is_scored_as_one_that_never_paused():
+    straight = _scored(_cut_in([(2000, 4600), (5600, 6400)])[0])
+    paused = _scored(_cut_in([(2000, 3200), (3550, 4600), (5600, 6400)])[0])
+    # Only the overlap differs, by the 350 ms the bot was quiet, and the flag that says it went on.
+    assert (straight.pop("interruption_overlap_ms"), paused.pop("interruption_overlap_ms")) == (1600, 1250)
+    assert paused == dict(straight, interruption_resumed=True)
+    # Talking on past the end of the line: the stop is the end of that speech, as for a bot that never
+    # paused, and the next segment is the reply.
+    straight = _scored(_cut_in([(2000, 5800), (6300, 7000)])[0])
+    paused = _scored(_cut_in([(2000, 3200), (3550, 5800), (6300, 7000)])[0])
+    assert paused["interruption_stop_ms"] == straight["interruption_stop_ms"] == 2800
+    assert paused["response_delay_ms"] == straight["response_delay_ms"] == 1300
+    assert paused["talk_over_count"] == straight["talk_over_count"] == 0
+
+
+def test_every_stretch_the_bot_starts_during_the_cut_in_is_the_bot_not_stopping():
+    t, _ = _cut_in([(2000, 3200), (3550, 3900), (4300, 4700), (5600, 6400)])
+    assert t["interruption_stop_ms"] == 1700 and t["interruption_resumed"] is True
+    assert t["interruption_overlap_ms"] == 200 + 350 + 400
+    assert t["talk_over_count"] == 0
+
+
+def test_a_bot_that_truly_stops_is_scored_as_before():
+    t, call = _cut_in([(2000, 3200), (5600, 6400)])
+    assert t["interruption_stop_ms"] == 200 and t["interruption_resumed"] is False
+    assert t["interruption_overlap_ms"] == 200
+    assert t["talk_over_ms"] == 0 and t["talk_over_count"] == 0
+    assert t["response_delay_ms"] == 600
+    assert call["interruption_stop_p50_ms"] == 200
+
+
+def test_a_bot_that_speaks_again_only_after_the_cut_in_ended_stopped():
+    # It went quiet 200 ms in and said nothing more until the caller's line was over.
+    t, _ = _cut_in([(2000, 3200), (5100, 6000)])
+    assert t["interruption_stop_ms"] == 200 and t["interruption_resumed"] is False
+    assert t["response_delay_ms"] == 100 and t["talk_over_count"] == 0
+    # Within the onset tolerance of the line end counts as starting at the line end, as for a reply.
+    t, _ = _cut_in([(2000, 3200), (4990, 6000)], tol=20)
+    assert t["interruption_stop_ms"] == 200 and t["interruption_resumed"] is False
+    assert t["response_delay_ms"] == 0
+
+
+def test_a_bot_silent_at_the_cut_in_that_starts_over_it_is_talk_over():
+    # Nothing was in progress to stop, so speech the bot starts over the line is its own talk-over.
+    t, _ = _cut_in([(2000, 2700), (3800, 4200), (5600, 6400)])
+    assert t["interruption_stop_ms"] is None and t["interruption_resumed"] is False
     assert t["talk_over_count"] == 1 and t["talk_over_ms"] == 400
+
+
+def test_a_not_reached_line_the_bot_talks_over_is_a_normal_turn():
+    planned = {"planned_interruption": True, "after_bot_ms": 2000, "interruption_status": "not_reached",
+               "bot_spoke_ms": 600}
+    tl = _timeline([(1000, 2000, {}), (3300, 4300, planned)], duration=9000)
+    t = compute_turns(tl, [(2000, 2600), (3700, 3900), (4800, 5400)])[1]
+    assert t["interruption_stop_ms"] is None and t["interruption_resumed"] is False
+    assert t["talk_over_count"] == 1 and t["talk_over_ms"] == 200
 
 
 def test_unhealthy_caller_turn_is_flagged_and_left_out_of_timing():
