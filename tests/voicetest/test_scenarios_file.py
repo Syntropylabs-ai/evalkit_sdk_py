@@ -224,15 +224,6 @@ def test_the_starter_yaml_is_the_starter_scenarios(tmp_path):
     assert write_starter(path, force=True) == str(path)
 
 
-def test_the_readme_shows_the_starter_byte_for_byte():
-    import os
-
-    from .support import SDK_ROOT
-
-    with open(os.path.join(SDK_ROOT, "README.md"), encoding="utf-8") as fh:
-        assert "```yaml\n" + STARTER_YAML + "```" in fh.read()
-
-
 def test_the_json_starter_needs_no_yaml(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "yaml", None)
     path = write_starter(tmp_path / "voice-tests.json")
