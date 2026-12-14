@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.10 — unreleased (set the date at publish)
+## 0.3.10 — 2026-12-14
 
 A voice bot that pauses when the caller cuts in, then talks on over the caller, is scored as not having
 stopped. A coding agent installed for one project keeps the subscription key out of the repository, and
