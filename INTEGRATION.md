@@ -2,7 +2,7 @@
 
 EvalKit is the SyntropyLabs SDK for Python. It traces your LLM app and sends the traces to [SyntropyLabs](https://syntropylabs.ai). It can also replay test scenarios against your agent and score the answers.
 
-The package is `syntropylabs-evalkit`, at version 0.3.7, and you import it as `evalkit`. It needs Python 3.9 or later. The [README](README.md) is the full reference. It also covers identity, evaluation runs, feedback, prompts and the `evalkit` command.
+The package is `syntropylabs-evalkit`, at version 0.3.7, and you import it as `evalkit`. It needs Python 3.9 or later. The [docs site](https://syntropylabs.ai/docs) is the full reference. [docs/](docs/) in this repository covers what it does not yet: evaluation runs, feedback, prompts and the `evalkit eval` command.
 
 > Tracing never breaks your app. Every patch, span and export is wrapped, so a failure in tracing becomes a no-op and your code keeps running. If your `mask` function raises, EvalKit drops that span, so content you meant to hide is not sent. Calls to the SyntropyLabs API are the exception: `Eval()`, `feedback()`, `prompts.get()`, `generate_scenarios()` and `evaluate_simulation()` raise when the request fails.
 
@@ -81,7 +81,7 @@ evalkit.init(
 )
 ```
 
-`init()` never raises. An invalid option makes the SDK a no-op with one warning naming the problem, and `EVALKIT_DISABLED=true` or `OTEL_SDK_DISABLED=true` turns it off entirely. The README covers every option under [Configuration](README.md#configuration).
+`init()` never raises. An invalid option makes the SDK a no-op with one warning naming the problem, and `EVALKIT_DISABLED=true` or `OTEL_SDK_DISABLED=true` turns it off entirely. [Configuration and privacy](https://syntropylabs.ai/docs/sdk/configuration#init-options) covers every option.
 
 `base_url` is where spans go. The SDK posts them to `{base_url}/v1/ingest`, with your key in the `X-Subscription-Key` header.
 
@@ -89,7 +89,7 @@ evalkit.init(
 
 With `debug=True`, the exporter logs each export, retry and auth failure at `DEBUG` level on the `evalkit` logger.
 
-`init()` also takes `capture_content`, `capture_secrets` (or its alias `capture_sensitive_headers`), `capture_stream_bodies` and `mask`. These control which content leaves your process. See [Content capture and masking](README.md#content-capture-and-masking) in the README.
+`init()` also takes `capture_content`, `capture_secrets` (or its alias `capture_sensitive_headers`), `capture_stream_bodies` and `mask`. These control which content leaves your process. See [Content capture](https://syntropylabs.ai/docs/sdk/configuration#content-capture).
 
 ### Environment variables
 
@@ -97,7 +97,7 @@ With `debug=True`, the exporter logs each export, retry and auth failure at `DEB
 
 `EVALKIT_FUNCTION_TRACE=false` turns off the tracing of your own functions. Only the exact value `false` has this effect.
 
-The README lists the other variables under [Environment variables](README.md#environment-variables).
+[Environment variables](https://syntropylabs.ai/docs/sdk/configuration#environment-variables) lists the others.
 
 ## What gets traced
 
@@ -210,7 +210,7 @@ await session.start(agent=Assistant(), room=ctx.room)
 
 A Simulate test call sends a session token. Spans with it as `session.id` join the test call's session. The integrations read it from the WebSocket URL's `evalkit_session` query parameter, from the Twilio `start` message (Pipecat's `call_data`), and from the raw-PCM `start` message (pass the Pipecat transport's `serializer=`). `session_id=` sets it directly. For a bot that reads the start message itself, `voice_session_from_url`, `voice_session_from_twilio_start`, `voice_session_from_pcm16_start`, `voice_session_from_start_message` and `voice_session_from_livekit_participant` return the token, and `set_voice_session(token)` puts it on every span of the call, as `set_user` does for a user.
 
-The transcripts follow `capture_content` and `mask`. The README section [Voice bots: Pipecat and LiveKit Agents](README.md#voice-bots-pipecat-and-livekit-agents) has the attribute table, the figures each framework cannot measure, and why the integrations read the frameworks' events instead of their OpenTelemetry spans.
+The transcripts follow `capture_content` and `mask`. [Trace a voice bot](https://syntropylabs.ai/docs/voice/tracing) has the attribute table, the figures each framework cannot measure, and why the integrations read the frameworks' events instead of their OpenTelemetry spans.
 
 ### Testing your voice bot
 
@@ -226,7 +226,7 @@ evalkit voice-test run --url ws://localhost:8765/ws --format pcm16 \
 
 The callers come from exactly one of `--about` (SyntropyLabs writes callers with goals from what your bot does), `--scenarios FILE` (callers with goals or exact lines; `evalkit voice-test init` writes a starter) and `--scenario-set <scenarioSetId>`. A caller with a goal sends each bot answer to SyntropyLabs during the call and says the line it gets back, so it answers what your bot actually says.
 
-`run` creates the run with your subscription key, downloads the caller's synthesized lines (checked by sha256 and cached), calls the bot once per scenario and repeat, and measures each call from its recording: the response delay, talk-over, interruptions and silences. It then uploads each recording (unless `--timing-only`), sends each call's `voice.call` trace with the call's session token as `session.id`, posts each result, and waits for the voice evaluators' verdict. It exits with `0` when the run passed, `1` when it failed, `2` on a setup or network failure, and `130` when it was interrupted. A call that fails is reported with its error and the run goes on. The bot's `--header` values and the URL's query are sent to the bot only. From Python, `evalkit.voicetest.run(url, format=..., about=...)` (or `scenarios=...`, or `scenario_set=...`) returns the run, and its `exit_code`. The README section [Testing your voice bot](README.md#testing-your-voice-bot) lists every option, the output and the local tools (`check`, `call`, `refbot`).
+`run` creates the run with your subscription key, downloads the caller's synthesized lines (checked by sha256 and cached), calls the bot once per scenario and repeat, and measures each call from its recording: the response delay, talk-over, interruptions and silences. It then uploads each recording (unless `--timing-only`), sends each call's `voice.call` trace with the call's session token as `session.id`, posts each result, and waits for the voice evaluators' verdict. It exits with `0` when the run passed, `1` when it failed, `2` on a setup or network failure, and `130` when it was interrupted. A call that fails is reported with its error and the run goes on. The bot's `--header` values and the URL's query are sent to the bot only. From Python, `evalkit.voicetest.run(url, format=..., about=...)` (or `scenarios=...`, or `scenario_set=...`) returns the run, and its `exit_code`. [Test a voice bot](https://syntropylabs.ai/docs/voice) lists every option and the output, and [docs/voice-testing.md](docs/voice-testing.md#local-tools) the local tools (`check`, `call`, `refbot`).
 
 ## Web frameworks
 
@@ -272,7 +272,7 @@ from evalkit import create_litestar_middleware
 app = Litestar(route_handlers=[...], middleware=[create_litestar_middleware()])
 ```
 
-The Django, FastAPI and Starlette middleware also record the id of a signed-in user. See [Identity](README.md#identity) in the README.
+The Django, FastAPI and Starlette middleware also record the id of a signed-in user. See [Sessions and users](https://syntropylabs.ai/docs/traces/sessions-and-users#set-the-ids-from-the-sdk).
 
 ## Manual tracing
 
@@ -343,7 +343,7 @@ evalkit.current_trace_id()             # active trace id (for logging/correlatio
 
 `end()` sends the status string exactly as you pass it. The SDK defines `"OK"`, `"ERROR"` and `"UNSET"`. `current_trace_id()` returns the current trace's id, and it creates one when no trace is active.
 
-The README gives each signature under [Manual spans](README.md#manual-spans).
+[Manual spans](docs/tracing.md#manual-spans) gives each signature.
 
 ## Offline evaluation
 
@@ -505,7 +505,7 @@ EvalKit owns the libraries it patches. It drops OpenTelemetry spans from the sco
 
 An LLM span from another instrumentor is kept, but EvalKit files it as `function_call` and drops its token and cache counts, so usage is not counted twice. Set `EVALKIT_COUNT_FOREIGN_LLM=1` when that instrumentor is the only one that reports the call.
 
-The README has the details under [Spans from other OpenTelemetry instrumentors](README.md#spans-from-other-opentelemetry-instrumentors).
+[Spans from other OpenTelemetry instrumentors](docs/tracing.md#spans-from-other-opentelemetry-instrumentors) has the details.
 
 ## Flushing and shutdown
 
@@ -531,7 +531,7 @@ A `patch_*` call on a client that `init()` already patched does nothing, so it c
 
 ### Sensitive payloads
 
-Set `capture_io=False` on decorators and lower `max_body_bytes`. Recorded HTTP bodies and database statements are capped at `max_body_bytes`, and a span over 8 MiB is trimmed before it is sent. To strip or mask content on every span, use `capture_content` and `mask`, described in [Content capture and masking](README.md#content-capture-and-masking).
+Set `capture_io=False` on decorators and lower `max_body_bytes`. Recorded HTTP bodies and database statements are capped at `max_body_bytes`, and a span over 8 MiB is trimmed before it is sent. To strip or mask content on every span, use `capture_content` and `mask`, described in [Content capture](https://syntropylabs.ai/docs/sdk/configuration#content-capture) and [Mask hooks](https://syntropylabs.ai/docs/sdk/configuration#mask-hooks).
 
 ### Threads and processes
 
