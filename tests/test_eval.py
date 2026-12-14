@@ -279,7 +279,7 @@ class TestEval(unittest.TestCase):
 
     def test_collections_alone_name_the_evaluators(self):
         with RunServer(collections={COLLECTION: [RULE_A]}) as server:
-            result = self._run(server, name="suite", data=[{"input": "q1", "output": "a1"}], collections=[COLLECTION])
+            result = self._run(server, name="suite", data=[{"input": "q1", "output": "a1"}], collections=[COLLECTION], revision={})
         self.assertEqual(server.requests[0]["body"], {"name": "suite", "ruleIds": [], "collectionIds": [COLLECTION]})
         self.assertEqual(result.total_rows, 1)
 

@@ -244,6 +244,47 @@ class TestEvalRunCommand(unittest.TestCase):
             code, _ = _run(["eval", "run", str(Path(self.tmp.name, "bad.json")), "--api-url", server.url], self.home)
         self.assertEqual(code, EXIT_ERROR)
 
+    def _run_capturing_stderr(self, argv):
+        import contextlib
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = _run(argv, self.home)
+        return code, out, err.getvalue()
+
+    def test_a_crash_in_the_eval_module_is_an_error_never_a_failed_gate(self):
+        cases = {
+            "imports.py": "from support_bot_that_is_not_there import answer\ndef eval():\n    return {}\n",
+            "calls.py": "def eval():\n    return {'name': 'n'}['data']\n",
+            "task.py": (
+                "RULE = '" + RULE + "'\n"
+                "def task(row):\n    raise TypeError('task blew up on ' + row['input'])\n"
+                "def eval():\n    return {'name': 'n', 'data': [{'input': 'q'}], 'task': task, 'evaluators': [RULE], 'gate': {'minPassRate': 0.5}}\n"
+            ),
+        }
+        with GateServer(gate=FAILED_GATE) as server:
+            for name, source in cases.items():
+                Path(self.tmp.name, name).write_text(source)
+                code, out, err = self._run_capturing_stderr(["eval", "run", str(Path(self.tmp.name, name)), "--api-url", server.url])
+                self.assertEqual(code, EXIT_ERROR, (name, out, err))
+                self.assertNotIn("verdict:", out, name)
+                self.assertIn("evalkit eval: ", err, name)
+                self.assertIn("Traceback", err, name)
+        self.assertEqual(server.completes, [])
+
+    def test_a_usage_error_is_an_error_not_an_undecided_gate(self):
+        code, _, err = self._run_capturing_stderr(["eval", "run"])
+        self.assertEqual(code, EXIT_ERROR)
+        self.assertIn("usage:", err)
+
+    def test_a_missing_import_says_how_the_module_is_found(self):
+        Path(self.tmp.name, "evals").mkdir()
+        Path(self.tmp.name, "evals", "support.py").write_text("from support_bot import answer\n")
+        code, _, err = self._run_capturing_stderr(["eval", "run", str(Path(self.tmp.name, "evals", "support.py"))])
+        self.assertEqual(code, EXIT_ERROR)
+        self.assertIn("ModuleNotFoundError: No module named 'support_bot'", err)
+        self.assertIn("PYTHONPATH", err)
+
     def test_without_a_client_a_key_is_required(self):
         saved = evalkit._instance
         evalkit._instance = None

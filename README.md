@@ -963,7 +963,7 @@ It returns only the metrics that your arguments allow:
 | `constraint_compliance` | `constraints` is not empty |
 | `contextual_precision`, `contextual_recall` | both `retrieved_context` and `expected_context` are given |
 
-`metrics=` limits the result to the metrics you name. `input` and `expected_output` are accepted but not used in any score. `constraint_compliance` checks `required_terms`, `has_citations` and `slide_count`, and each key is also accepted in camelCase.
+`metrics=` limits the result to the metrics you name. `input` and `expected_output` are accepted but not used in any score. `constraint_compliance` checks `required_terms`, `forbidden_terms`, `has_citations` and `slide_count`, one check each, and each key is also accepted in camelCase. The `forbidden_terms` check fails when the output contains any of them, case-insensitively.
 
 The span is named `evaluation`. It has `evalkit.eval_type` set to `offline` and one `evalkit.metric.<name>` attribute per score. If the span cannot be sent, `evaluate()` still returns the scores.
 
@@ -1000,6 +1000,8 @@ for row in result.results:
 ```
 
 `task` turns a row into an output. Leave it out when the rows already have an `output`. `Eval()` also takes `judge_model_config_id`, `auto_baseline`, `hyperparameters`, `batch_size` (default 200), `timeout` (default 600 seconds) and `api_url`.
+
+Without `baseline_job_id`, the server picks the baseline itself: the newest official run on the same rows, else the newest completed run on them. It never picks a run whose gate failed, nor a run of the same commit or pull request as this one. `Eval()` sends that as `revision`, read from the CI: `GITHUB_SHA` and, on a pull request, the number in `GITHUB_REF` (`refs/pull/<n>/merge`) on GitHub Actions; `CI_COMMIT_SHA` and `CI_MERGE_REQUEST_IID` on GitLab. Pass `revision={"commit": "<sha>", "pullRequest": "42"}` to set it yourself, or `revision={}` to send none. A retried pull request is then compared with main's run, not with its own earlier one. A server older than this field ignores it.
 
 ### Evaluators and collections by id
 
@@ -1145,11 +1147,11 @@ evalkit eval gate <runId>                           # re-read the gate of a run 
 | `0` | `gate_result["passed"]` is `True`. |
 | `1` | It is `False`. |
 | `2` | Undecided: it is `None`, or the run had no gate. Pass `--allow-undecided` to exit with `0` here. |
-| `3` | The run could not be made or read, for example because of a bad config, an HTTP error or a missing key. |
+| `3` | Anything that is not a verdict: the run could not be made or read (a bad config, an HTTP error, a missing key, a usage error), or the eval module crashed (an import, its `eval()`, the task). |
 
-Any other exception is not caught, so Python ends the command with a traceback and exit code 1.
+`1` and `2` only ever mean a verdict, so a CI step never reads a crash as a failed gate, or as an undecided one it may let through. On a crash the command prints the traceback and then `evalkit eval: <target> raised <Error>: <message> (exit 3)`. The command puts the module's own folder on the import path, not the current directory: a module that imports from the repository root needs `PYTHONPATH=.`, and the message says so when an import is missing.
 
-`eval.json` holds the `Eval()` arguments in camelCase, so the same file works with the TypeScript CLI. The keys are `name`, `evaluators`, `collections`, `gate`, `judgeModel`, `baselineJobId`, `autoBaseline`, `hyperparameters`, `batchSize` and `timeoutMs`. The Python CLI also accepts `judgeModelConfigId`, `timeout` in seconds, and the snake_case names. An unknown key is an error.
+`eval.json` holds the `Eval()` arguments in camelCase, so the same file works with the TypeScript CLI. The keys are `name`, `evaluators`, `collections`, `gate`, `judgeModel`, `baselineJobId`, `autoBaseline`, `hyperparameters`, `batchSize` and `timeoutMs`. The Python CLI also accepts `judgeModelConfigId`, `timeout` in seconds, `revision`, and the snake_case names. An unknown key is an error.
 
 The rows go either inline as `data` or in a file named by `dataFile`. The file is a `.jsonl` file of rows, a `.json` array, or a JSON object with a `rows` array, and its path is resolved relative to the config. The rows must already contain their outputs:
 
@@ -1366,7 +1368,7 @@ evalkit coding uninstall --vendor codex
 - `--key`: your subscription key. Without it, `install` uses `EVALKIT_API_KEY` or the stored key.
 - `--endpoint`: the OTLP endpoint. It defaults to the stored endpoint, else `https://api.syntropylabs.ai/v1/otlp`.
 - `--tenant`: the tenant id that `doctor` reads traces back with. It is optional. See [Check the setup](#check-the-setup).
-- `--scope user|project`: `project` writes into the current directory.
+- `--scope user|project`: `project` writes into the current directory. A file there that receives the key must be one git leaves out of commits: see [Where the key goes](#where-the-key-goes). Codex has no project install.
 - `--capture minimal|full`: whether prompt, reply and tool text leave your machine. It defaults to the stored mode, else `minimal`.
 - `--no-traces`: send log events only. Spans are on by default wherever the vendor has them.
 - `--no-subagents`: for Claude Code, write no hooks at all.
@@ -1382,6 +1384,18 @@ The options are `--session <thread id>`, `--last N`, `--since <ISO>`, `--all`, `
 ### Where the configuration is stored
 
 The key and endpoint are stored once in `~/.config/evalkit/config.env`, with mode 0600. `~/.config/evalkit/state.json` records exactly what was written. `uninstall` removes only that and restores any value it replaced. The key is never printed.
+
+#### Where the key goes
+
+The hooks of Cursor, Windsurf and OpenCode read the key from `config.env`, so their files hold none. Claude Code, Codex and Gemini CLI read it from their own settings, so `install` also writes it into one file of theirs:
+
+| Vendor | User scope | `--scope project` |
+|---|---|---|
+| `claude-code` | `~/.claude/settings.json` | `.claude/settings.local.json`, never the shared `.claude/settings.json` |
+| `codex` | `~/.codex/config.toml` | refused: Codex ignores `[otel]` in a project's `.codex/config.toml` |
+| `gemini-cli` | `~/.gemini/.env` | `.gemini/.env` |
+
+Every file that holds the key ends up mode 0600, whatever its mode was before, and `install` prints one `key stored in <file> (mode 0600)` line per file, with `was 0644` when it tightened one. In a project inside a git repository, the file must be one git leaves out: `install` refuses a file git already tracks (untrack it, or install with `--scope user`), and adds one it does not ignore yet to the repository's own `.git/info/exclude`, which is never committed. A reinstall at project scope takes the key back out of a shared `.claude/settings.json` that an earlier version wrote, and says so: if that file was ever committed, rotate the key.
 
 ### What you get per vendor
 
@@ -1405,7 +1419,9 @@ The key and endpoint are stored once in `~/.config/evalkit/config.env`, with mod
 
 #### Claude Code
 
-`install` writes `env` keys into `~/.claude/settings.json`, or `.claude/settings.json` with `--scope project`. The same file drives the VS Code and JetBrains versions.
+`install` writes `env` keys into `~/.claude/settings.json`, or `.claude/settings.local.json` with `--scope project`. The same file drives the VS Code and JetBrains versions.
+
+Claude Code 2.1.282 and later ignore the telemetry variables in a project's settings files, `settings.local.json` included, and read them only from user or managed settings, the shell or `--settings`. A project install then adds the agent hooks only, and `install` says so; use the user scope to trace Claude Code's own spans and events.
 
 - Always: `CLAUDE_CODE_ENABLE_TELEMETRY`, `OTEL_*_EXPORTER=otlp`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, the endpoint, an `Authorization=Bearer` header and the resource attribute `evalkit.vendor=claude-code`.
 - For span mode, which is on by default: `CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1`, `OTEL_TRACES_EXPORTER=otlp` and `OTEL_TRACES_EXPORT_INTERVAL=1000`. `--no-traces` removes these three.
@@ -1419,7 +1435,7 @@ Unless you pass `--no-subagents`, `install` also adds `PostToolUse` and `Subagen
 
 #### Codex
 
-`install` writes an `[otel]` table between `# evalkit-managed-begin/end` markers in `~/.codex/config.toml`, or `.codex/config.toml` with `--scope project`. The table points the log, trace and metrics exporters at `<endpoint>/v1/{logs,traces,metrics}`. `--no-traces` writes `trace_exporter = "none"`. `install` refuses to run if an `[otel]` table already exists outside the markers.
+`install` writes an `[otel]` table between `# evalkit-managed-begin/end` markers in `~/.codex/config.toml`. Codex reads `[otel]` only from there and ignores it in a project's `.codex/config.toml`, so `--scope project` is refused for Codex. The table points the log, trace and metrics exporters at `<endpoint>/v1/{logs,traces,metrics}`. `--no-traces` writes `trace_exporter = "none"`. `install` refuses to run if an `[otel]` table already exists outside the markers.
 
 With `--capture full`, `install` also merges `Stop` and `SessionEnd` hook entries into `~/.codex/hooks.json` and leaves any other hook alone. `Stop` has a 5-second timeout. `SessionEnd` has 3 seconds, because Codex clamps that event to 3.
 
@@ -1433,7 +1449,7 @@ Codex marks a newly written hook as untrusted and asks you to review it before i
 
 #### Gemini CLI
 
-`install` writes a `telemetry` block into `~/.gemini/settings.json`. It sets `otlpProtocol: http`, sets `traces: true` unless you pass `--no-traces`, and leaves `logPrompts` false unless you pass `--capture full`. It also writes the `OTEL_EXPORTER_OTLP_HEADERS` line between `# evalkit-begin/end` markers in `~/.gemini/.env`.
+`install` writes a `telemetry` block into `~/.gemini/settings.json`. It sets `otlpProtocol: http`, sets `traces: true` unless you pass `--no-traces`, and leaves `logPrompts` false unless you pass `--capture full`. It also writes the `OTEL_EXPORTER_OTLP_HEADERS` line between `# evalkit-begin/end` markers in `~/.gemini/.env`. With `--scope project`, both go into the project's `.gemini/`, and `.gemini/.env`, which holds the key, is kept out of git.
 
 Gemini CLI sends its own spans, with `gen_ai.operation.name` set to `agent_call`, `llm_call` or `tool_call`. It also sends `gemini_cli.*` events, correlated by `prompt_id`.
 

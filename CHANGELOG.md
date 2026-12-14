@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.3.10 — unreleased (set the date at publish)
+
+A voice bot that pauses when the caller cuts in, then talks on over the caller, is scored as not having
+stopped. A coding agent installed for one project keeps the subscription key out of the repository, and
+every file that holds the key is readable by its owner only.
+
+### Fixed
+- Voice interruption stop time, `analysis.version` `timing-v3` (CONTRACT section 5). A speech segment
+  ends after 300 ms of quiet, so a bot that ignored a planned interruption but paused about 300 ms and
+  then talked on over the caller's line scored as stopped at its pause, and what it said after the pause
+  counted as talk-over. Speech the bot starts again while the caller's interrupting line is still going
+  now means it did not stop: `interruption_stop_ms` runs to the end of that speech, as for a bot that
+  talked straight through, the turn records `interruption_resumed: true`, and that speech counts in
+  `interruption_overlap_ms` instead of `talk_over_ms` and `talk_over_count`. A bot that stops and speaks
+  again only after the caller's line has ended is scored as before: what it says then is its reply. A
+  bot that was silent when the caller cut in still has no stop time, and speech it starts over the line
+  is still talk-over. Every other figure is unchanged. The scorecard and the `voice.call` span's
+  `evalkit.voice.v1.analysis_version` say `timing-v3`.
+- `evaluate()` checks `forbidden_terms` (or `forbiddenTerms`) in `constraint_compliance`: an output that
+  contains any of them, case-insensitively, fails that check. The key was ignored, so a `simulate_user()`
+  scenario whose only constraint is a forbidden term scored 1.0 whatever the bot said, a bot that printed
+  its instructions included. A scenario is scored on every turn's reply, so a term said in any turn counts.
+- `evalkit eval run` and `evalkit eval gate` exit 3, the error code, when the eval module crashes (an
+  import, its `eval()`, the task) and on a usage error, and print the traceback and the exception. A crash
+  ended with Python's exit code 1, the failed-gate code, and a usage error with argparse's 2, the undecided
+  code, so a CI step read either as a verdict. A missing import says that the module's folder is on the
+  import path and the current directory is not (`PYTHONPATH=.`). The TypeScript CLI already exited 3.
+- A retried pull request is compared with main's run, not with its own earlier failing run. `Eval()` sends
+  `revision`, the commit and pull request it runs on, read from the CI (`GITHUB_SHA` and
+  `GITHUB_REF=refs/pull/<n>/merge`; GitLab's `CI_COMMIT_SHA` and `CI_MERGE_REQUEST_IID`), and the server
+  leaves runs of the same commit or pull request, and runs whose gate failed, out of its automatic
+  baseline. `revision=` sets it by hand and `revision={}` sends none; `eval.json` takes `revision` too. A
+  server older than the field ignores it.
+
+### Security
+- `evalkit coding install --scope project` keeps the subscription key out of the repository. Claude Code's
+  key goes into `.claude/settings.local.json`, the per-developer file Claude Code applies over the shared
+  `.claude/settings.json` and keeps out of git, never into the shared file teams commit; Gemini CLI's stays
+  in `.gemini/.env`. Inside a git repository, the install refuses a key file git already tracks and adds
+  one git does not ignore yet to the repository's own `.git/info/exclude`. A reinstall takes the key back
+  out of a shared `.claude/settings.json` an earlier version wrote, and says to rotate the key if that file
+  was ever committed. Codex has no project install: it ignores `[otel]` in a project's
+  `.codex/config.toml`, so the block only put the key in a file teams commit. Claude Code 2.1.282 and
+  later ignore the telemetry variables in project settings files, local ones included, and a project
+  install says it then adds the agent hooks only.
+- Every file `install` writes the key into ends up mode 0600. An existing `~/.claude/settings.json` kept
+  its mode, so a world-readable (0644) one held the key readable by every user of the machine.
+  `config.env` and `state.json` are replaced atomically at 0600 instead of being written in place and
+  tightened afterwards. `install` prints where the key went: one `key stored in <file> (mode 0600)` line
+  per file, with the mode it had before when it tightened one.
+
+### Changed
+- The package's PyPI summary names tracing, simulation, evaluation and voice bot tests; `voice` and
+  `pipecat` join its keywords, and its links add the source, this changelog and the issue tracker.
+
 ## 0.3.9 — 2026-11-21
 
 Voice tests need nothing saved in the console: the callers can be written for you from what your bot

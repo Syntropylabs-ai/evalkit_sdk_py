@@ -332,6 +332,7 @@ class _RunSpec:
     gate: Optional[Mapping[str, Any]] = None
     hyperparameters: Optional[Mapping[str, Any]] = None
     auto_baseline: Optional[bool] = None
+    revision: Dict[str, str] = field(default_factory=dict)
 
     def _judge_and_hyperparameters(self) -> Dict[str, Any]:
         body: Dict[str, Any] = {}
@@ -343,6 +344,11 @@ class _RunSpec:
             body["hyperparameters"] = dict(self.hyperparameters)
         return body
 
+    def _with_revision(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        if self.revision:
+            body["revision"] = dict(self.revision)
+        return body
+
     def create_body(self) -> Dict[str, Any]:
         body: Dict[str, Any] = {"name": self.name, "ruleIds": list(self.rule_ids)}
         if self.collection_ids:
@@ -352,7 +358,7 @@ class _RunSpec:
             body["baselineJobId"] = self.baseline_job_id
         if self.auto_baseline is not None:
             body["autoBaseline"] = bool(self.auto_baseline)
-        return body
+        return self._with_revision(body)
 
     def complete_body(self) -> Dict[str, Any]:
         return {"gate": dict(self.gate)} if self.gate is not None else {}
@@ -366,7 +372,7 @@ class _RunSpec:
             body["gate"] = dict(self.gate)
         if single and self.auto_baseline is not None:
             body["autoBaseline"] = bool(self.auto_baseline)
-        return body
+        return self._with_revision(body)
 
 
 @dataclass
@@ -636,6 +642,48 @@ def _run_legacy(api: _RunApi, spec: _RunSpec, rows: _RunRows) -> EvalResult:
     return _assemble(spec, rows, sizes, responses)
 
 
+_REVISION_KEYS = ("commit", "pullRequest")
+_GITHUB_PULL_REF = re.compile(r"^refs/pull/(\d+)/")
+
+
+def ci_revision() -> Dict[str, str]:
+    """The commit and the pull request this CI job runs on, from the CI's own variables.
+
+    The server never picks a run of the same commit or pull request as a run's automatic
+    baseline, so a retried pull request is not compared with its own earlier run. GitHub
+    Actions gives GITHUB_SHA and, on a pull request, GITHUB_REF=refs/pull/<n>/merge;
+    GitLab gives CI_COMMIT_SHA and, in a merge request pipeline, CI_MERGE_REQUEST_IID.
+    """
+    revision: Dict[str, str] = {}
+    commit = os.getenv("GITHUB_SHA") or os.getenv("CI_COMMIT_SHA")
+    if commit:
+        revision["commit"] = commit
+    match = _GITHUB_PULL_REF.match(os.getenv("GITHUB_REF") or "")
+    pull = match.group(1) if match else os.getenv("CI_MERGE_REQUEST_IID")
+    if pull:
+        revision["pullRequest"] = pull
+    return revision
+
+
+def _revision(value: Optional[Mapping[str, Any]]) -> Dict[str, str]:
+    if value is None:
+        return ci_revision()
+    if not isinstance(value, Mapping):
+        raise TypeError("revision must be a mapping such as {'commit': '<sha>', 'pullRequest': '42'}")
+    unknown = sorted(set(value) - set(_REVISION_KEYS))
+    if unknown:
+        raise ValueError(f"revision takes {' and '.join(_REVISION_KEYS)}, not {', '.join(map(repr, unknown))}")
+    out: Dict[str, str] = {}
+    for key in _REVISION_KEYS:
+        if key not in value or value[key] is None:
+            continue
+        item = value[key]
+        if not isinstance(item, str) or not item or len(item) > 200:
+            raise ValueError(f"revision[{key!r}] must be a non-empty string of at most 200 characters")
+        out[key] = item
+    return out
+
+
 def Eval(
     name: str,
     data: Iterable[Mapping[str, Any]],
@@ -652,12 +700,14 @@ def Eval(
     batch_size: int = MAX_ROWS_PER_BATCH,
     timeout: float = 600.0,
     api_url: Optional[str] = None,
+    revision: Optional[Mapping[str, str]] = None,
 ) -> EvalResult:
     from . import _get_instance
 
     client = _get_instance()
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1")
+    run_revision = _revision(revision)
 
     rule_ids, local = _split_evaluators(evaluators or ())
     collection_ids = _collection_ids(collections or ())
@@ -678,6 +728,7 @@ def Eval(
         gate=gate,
         hyperparameters=hyperparameters,
         auto_baseline=auto_baseline,
+        revision=run_revision,
     )
     rows = _RunRows(
         source=source,

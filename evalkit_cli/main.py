@@ -10,7 +10,7 @@ from typing import List, Optional
 from . import doctor as doctor_run
 from .config import ConfigStore
 from .files import MalformedFile
-from .vendors import VENDORS, ClaudeCodeInstaller, InstallOptions, VendorState, installer_for
+from .vendors import KEY_FILE_MODE, VENDORS, ClaudeCodeInstaller, InstallOptions, VendorState, installer_for
 
 HOOK_VENDORS = ("claude-code", "codex", "cursor", "windsurf")
 BACKFILL_VENDORS = ("codex",)
@@ -26,7 +26,12 @@ def _parser() -> argparse.ArgumentParser:
     install.add_argument("--vendor", required=True, choices=VENDORS)
     install.add_argument("--key")
     install.add_argument("--endpoint")
-    install.add_argument("--scope", choices=("user", "project"), default="user")
+    install.add_argument(
+        "--scope",
+        choices=("user", "project"),
+        default="user",
+        help="project writes into the current directory; a file there that gets the key is kept out of git (codex: user only)",
+    )
     install.add_argument("--capture", choices=("minimal", "full"), default=None)
     install.add_argument("--tenant")
     install.add_argument(
@@ -71,7 +76,8 @@ def _parser() -> argparse.ArgumentParser:
     eval_actions = evaluation.add_subparsers(dest="action", required=True)
     run = eval_actions.add_parser(
         "run",
-        help="run Eval() from eval.json or module.py[:attr]; exit 0 passed, 1 failed, 2 undecided, 3 error",
+        help="run Eval() from eval.json or module.py[:attr]; exit 0 passed, 1 failed, 2 undecided, "
+        "3 error (a bad setup, the service, or a crash in the eval module)",
     )
     run.add_argument("target", help="eval.json, or module.py[:attr] / package.module[:attr] (attr defaults to 'eval')")
     _eval_flags(run)
@@ -131,12 +137,35 @@ def cmd_install(args: argparse.Namespace, store: ConfigStore, out) -> int:
     prefix = "would write" if args.dry_run else "wrote"
     for change in changes:
         print(f"{prefix} {change.path}: {change.summary}", file=out)
+    for line in _key_lines(changes, store, args.dry_run):
+        print(line, file=out)
+    for change in changes:
+        for note in change.notes:
+            print(f"note: {note}", file=out)
     if not args.dry_run:
         store.save(cfg)
         saved.vendors[args.vendor] = {"scope": state.scope, "files": state.files, "capture": state.capture, "traces": state.traces}
         store.save_state(saved)
         print(f"{args.vendor} connected to {cfg.endpoint} (key {cfg.masked_key()})", file=out)
     return 0
+
+
+def _key_lines(changes, store: ConfigStore, dry_run: bool) -> List[str]:
+    """Say where the subscription key went: every file that holds it is mode 0600, and a file that
+    was readable by others before the install says so."""
+    stored = "key would be stored in" if dry_run else "key stored in"
+    lines = []
+    for change in changes:
+        if not change.holds_key:
+            continue
+        detail = f"mode {KEY_FILE_MODE:04o}"
+        if change.mode_before is not None and change.mode_before != KEY_FILE_MODE:
+            detail += f", was {change.mode_before:04o}"
+        if change.git_note:
+            detail += f"; {change.git_note}"
+        lines.append(f"{stored} {change.path} ({detail})")
+    lines.append(f"{stored} {store.config_path} (mode {KEY_FILE_MODE:04o}), which the hooks read")
+    return lines
 
 
 def cmd_uninstall(args: argparse.Namespace, store: ConfigStore, out) -> int:
@@ -241,7 +270,15 @@ def main(argv: Optional[List[str]] = None, home: Optional[Path] = None, out=None
         from evalkit.voicetest.cli import main as voice_test_main
 
         return voice_test_main(argv[1:], prog="evalkit voice-test", out=out)
-    args = _parser().parse_args(argv)
+    try:
+        args = _parser().parse_args(argv)
+    except SystemExit as exc:
+        # argparse ends a usage error with 2, which `evalkit eval` reserves for an undecided gate.
+        if argv[:1] == ["eval"] and exc.code == 2:
+            from .evaluation import EXIT_ERROR
+
+            return EXIT_ERROR
+        raise
     store = ConfigStore(home)
     if args.command == "eval":
         from .evaluation import cmd_eval_gate, cmd_eval_run

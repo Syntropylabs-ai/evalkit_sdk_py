@@ -6,7 +6,9 @@ hand-built timelines and applied unchanged to a calibration call's ground truth.
 Who caused an overlap is decided by who started second: a bot segment that starts while the caller is
 speaking is the bot talking over the caller (``talk_over_*``); caller speech that starts while a bot
 segment is already in progress is the caller's doing, either a planned interruption (scored by
-``interruption_stop_ms``) or an unplanned one (``caller_overlap_ms``, never the bot's score).
+``interruption_stop_ms``) or an unplanned one (``caller_overlap_ms``, never the bot's score). The one
+exception is a planned interruption the bot was speaking at: speech it starts again before the caller's
+line ends is the bot not stopping, part of the interruption, not a talk-over of its own.
 
 Silence is the bot's only: a gap counts when it falls inside the bot's reply, from its first speech after
 the caller's line to its last in the turn. Before and after the reply the caller is the one waiting, by
@@ -21,10 +23,13 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .intervals import Interval, clip, gaps, normalize, overlap, percentile, total_overlap
 
-# The definitions below, as the scorecard's `analysis.version` names them. A scorecard with no `analysis`
-# section was made by `timing-v1`, which counted any gap over 3 s in the turn as silence, the caller's
-# own waits after the bot finished included, and gave a planned interruption no status.
-ANALYSIS_VERSION = "timing-v2"
+# The definitions below, as the scorecard's `analysis.version` names them (CONTRACT section 5). Under
+# `timing-v2` a planned interruption's stop ended at the end of the bot segment in progress, so a bot that
+# paused about 300 ms and talked on over the cut-in scored as stopped, and what it said after the pause
+# as talk-over. A scorecard with no `analysis` section was made by `timing-v1`, which counted any gap
+# over 3 s in the turn as silence, the caller's own waits after the bot finished included, and gave a
+# planned interruption no status.
+ANALYSIS_VERSION = "timing-v3"
 SILENCE_MIN_MS = 3000
 CALLER_ERROR_BUDGET_MS = 50
 CALLER_FRAME_MS = 20
@@ -247,17 +252,28 @@ def compute_turns(
         response = max(0, reply[0][0] - line.end_ms) if reply else None
 
         bot_started = [s for s in bot if line.start_ms <= s[0] < line.end_ms - tol]
-        talk_over_ms = sum(overlap(s, caller) for s in bot_started)
         in_progress = [s for s in bot if s[0] < line.start_ms < s[1]]
         caller_started_ms = sum(overlap(s, caller) for s in in_progress)
         status = line.interruption_status if line.planned_interruption else None
+        resumed: List[Interval] = []
         # A line whose interruption point the bot never reached was said as a normal turn, so it is
         # scored as one: no stop time, and any overlap is the caller's own.
         if line.planned_interruption and status != INTERRUPTION_NOT_REACHED:
-            stop = in_progress[-1][1] - line.start_ms if in_progress else None
-            interruption_overlap, caller_overlap = caller_started_ms, 0
+            stop = None
+            if in_progress:
+                # A segment ends after 300 ms of quiet, so a bot that pauses that long and talks on over
+                # the cut-in would otherwise look stopped at its pause. Speech it starts again while the
+                # caller's line is still going means it never stopped: the stop runs to the end of that
+                # speech, as for a bot that talked straight through, and the overlap is the
+                # interruption's, not a talk-over of its own.
+                resumed = bot_started
+                stop = max(e for _, e in in_progress + resumed) - line.start_ms
+            interruption_overlap = caller_started_ms + sum(overlap(s, caller) for s in resumed)
+            caller_overlap = 0
         else:
             stop, interruption_overlap, caller_overlap = None, 0, caller_started_ms
+        talk_over = [] if resumed else bot_started
+        talk_over_ms = sum(overlap(s, caller) for s in talk_over)
 
         silences = _reply_silences(caller, reply, bot, lo, hi, timeline.think_spans)
 
@@ -288,13 +304,16 @@ def compute_turns(
                 },
                 "response_delay_ms": response,
                 "talk_over_ms": talk_over_ms,
-                "talk_over_count": len(bot_started),
+                "talk_over_count": len(talk_over),
                 "caller_overlap_ms": caller_overlap,
                 "interruption_planned": line.planned_interruption,
                 "interruption_after_bot_ms": line.after_bot_ms,
                 "interruption_status": status,
                 "interruption_bot_spoke_ms": line.bot_spoke_ms if status == INTERRUPTION_NOT_REACHED else None,
                 "interruption_stop_ms": stop,
+                # The bot spoke again over the cut-in after a pause, so `interruption_stop_ms` runs to
+                # the end of that speech.
+                "interruption_resumed": bool(resumed),
                 "interruption_overlap_ms": interruption_overlap,
                 "silence_ms": sum(g[1] - g[0] for g in silences),
                 "silences": [list(g) for g in silences],

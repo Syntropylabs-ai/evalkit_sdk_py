@@ -88,6 +88,13 @@ def _score_constraint_compliance(
         checks["requiredTerms"] = all_present
         results.append(all_present)
 
+    forbidden_terms = constraints.get("forbiddenTerms") or constraints.get("forbidden_terms")
+    if forbidden_terms:
+        lower = output.lower()
+        found = [t for t in forbidden_terms if t.lower() in lower]
+        checks["forbiddenTerms"] = not found
+        results.append(not found)
+
     has_citations = constraints.get("hasCitations") if "hasCitations" in constraints else constraints.get("has_citations")
     if has_citations is not None:
         has_cite = bool(re.search(r"\[\d+\]|\(\w[^)]{1,80}\d{4}\)|https?://", output))

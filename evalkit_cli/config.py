@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from .files import write_atomic
+
 DEFAULT_ENDPOINT = "https://api.syntropylabs.ai/v1/otlp"
 CONFIG_DIR = Path(".config") / "evalkit"
 CONFIG_FILE = "config.env"
@@ -68,8 +70,11 @@ class ConfigStore:
             f"EVALKIT_CONTENT_CAPTURE={cfg.capture}\n"
             f"EVALKIT_TENANT_ID={cfg.tenant}\n"
         )
-        path.write_text(body)
-        os.chmod(path, 0o600)
+        write_atomic(path, body, mode=0o600)
+
+    @property
+    def config_path(self) -> Path:
+        return self.dir / CONFIG_FILE
 
     def load_state(self) -> State:
         path = self.dir / STATE_FILE
@@ -84,8 +89,7 @@ class ConfigStore:
         body: Dict[str, Any] = {"vendors": state.vendors}
         if state.doctor:
             body["doctor"] = state.doctor
-        path.write_text(json.dumps(body, indent=2, sort_keys=True) + "\n")
-        os.chmod(path, 0o600)
+        write_atomic(path, json.dumps(body, indent=2, sort_keys=True) + "\n", mode=0o600)
 
     def purge(self) -> None:
         for name in (CONFIG_FILE, STATE_FILE):

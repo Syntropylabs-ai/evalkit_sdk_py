@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from dataclasses import dataclass, field
@@ -12,8 +13,10 @@ from .config import SharedConfig
 from .opencode_plugin import PLUGIN_FILE_NAME, PLUGIN_SOURCE
 from .files import (
     delete_nested,
+    file_mode,
     get_nested,
     has_toml_table_outside,
+    keep_out_of_git,
     read_json,
     replace_marker_block,
     set_nested,
@@ -26,6 +29,7 @@ TOML_BEGIN = "# evalkit-managed-begin"
 TOML_END = "# evalkit-managed-end"
 ENV_BEGIN = "# evalkit-begin"
 ENV_END = "# evalkit-end"
+KEY_FILE_MODE = 0o600
 
 
 @dataclass
@@ -42,6 +46,12 @@ class InstallOptions:
 class Change:
     path: Path
     summary: str
+    # Set on a file the subscription key is written into: its mode before the write, and what
+    # was done to keep it out of git (project scope only).
+    holds_key: bool = False
+    mode_before: Optional[int] = None
+    git_note: Optional[str] = None
+    notes: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -99,6 +109,14 @@ def _state(opts: InstallOptions, files: Dict[str, Dict[str, Any]]) -> VendorStat
     return VendorState(scope=opts.scope, files=files, capture=opts.capture, traces=opts.traces)
 
 
+def _guard_key_file(path: Path, opts: InstallOptions) -> tuple[Optional[int], Optional[str]]:
+    """Run before a file receives the key: a project install puts it inside a repository, so git
+    must ignore it (keep_out_of_git refuses a tracked file). Returns the mode before the write and
+    the git note for the install output."""
+    note = keep_out_of_git(path, opts.dry_run) if opts.scope == "project" else None
+    return file_mode(path), note
+
+
 def _carry_files(existing: Optional[VendorState], written: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     files = dict(existing.files) if existing else {}
     files.update(written)
@@ -109,6 +127,7 @@ class _JsonKeysInstaller:
     name = ""
     tool_dir = ""
     file_name = "settings.json"
+    holds_key = False
 
     def target(self, opts: InstallOptions, home: Path) -> Path:
         base = opts.cwd if opts.scope == "project" else home
@@ -132,6 +151,7 @@ class _JsonKeysInstaller:
     def install(self, cfg: SharedConfig, opts: InstallOptions, existing: Optional[VendorState] = None) -> tuple[VendorState, List[Change]]:
         path = self.target(opts, self.home)
         data = read_json(path)
+        mode_before, git_note = _guard_key_file(path, opts) if self.holds_key else (None, None)
         desired = self.keys(cfg, opts)
         remembered = ((existing.files.get(_pathkey(path)) or {}) if existing else {})
         owned = set(remembered.get("keys") or [])
@@ -148,8 +168,21 @@ class _JsonKeysInstaller:
         info: Dict[str, Any] = {"keys": sorted(desired), "previous": previous, "prefix": self.prefix()}
         summary = [f"set {len(desired)} keys under {'.'.join(self.prefix())}", *self.merge_extra(data, opts, info)]
         if not opts.dry_run:
+            write_json(path, data, mode=KEY_FILE_MODE if self.holds_key else None)
+        change = Change(path, "; ".join(summary), holds_key=self.holds_key, mode_before=mode_before, git_note=git_note)
+        return _state(opts, _carry_files(existing, {_pathkey(path): info})), [change]
+
+    def _remove_owned(self, path: Path, info: Dict[str, Any], dry_run: bool) -> List[str]:
+        data = read_json(path)
+        prefix = list(info.get("prefix") or self.prefix())
+        for key in info.get("keys", []):
+            delete_nested(data, [*prefix, key])
+        for key, old in (info.get("previous") or {}).items():
+            set_nested(data, [*prefix, key], old)
+        summary = [f"removed {len(info.get('keys', []))} keys", *self.restore_extra(data, info)]
+        if not dry_run:
             write_json(path, data)
-        return _state(opts, _carry_files(existing, {_pathkey(path): info})), [Change(path, "; ".join(summary))]
+        return summary
 
     def uninstall(self, state: VendorState, dry_run: bool) -> List[Change]:
         changes: List[Change] = []
@@ -157,16 +190,7 @@ class _JsonKeysInstaller:
             path = Path(raw)
             if not path.exists():
                 continue
-            data = read_json(path)
-            prefix = list(info.get("prefix") or self.prefix())
-            for key in info.get("keys", []):
-                delete_nested(data, [*prefix, key])
-            for key, old in (info.get("previous") or {}).items():
-                set_nested(data, [*prefix, key], old)
-            summary = [f"removed {len(info.get('keys', []))} keys", *self.restore_extra(data, info)]
-            if not dry_run:
-                write_json(path, data)
-            changes.append(Change(path, "; ".join(summary)))
+            changes.append(Change(path, "; ".join(self._remove_owned(path, info, dry_run))))
         return changes
 
     def status(self, state: Optional[VendorState]) -> Dict[str, Any]:
@@ -241,6 +265,41 @@ class ClaudeCodeInstaller(_GroupHooks, _JsonKeysInstaller):
     name = "claude-code"
     tool_dir = ".claude"
     hook_events = ("PostToolUse", "SubagentStop")
+    holds_key = True
+    # A repository's .claude/settings.json is the file teams commit; settings.local.json is the
+    # per-developer file Claude Code applies over it and keeps out of git.
+    project_file_name = "settings.local.json"
+
+    def target(self, opts: InstallOptions, home: Path) -> Path:
+        if opts.scope == "project":
+            return opts.cwd / self.tool_dir / self.project_file_name
+        return home / self.tool_dir / self.file_name
+
+    def install(self, cfg: SharedConfig, opts: InstallOptions, existing: Optional[VendorState] = None) -> tuple[VendorState, List[Change]]:
+        state, changes = super().install(cfg, opts, existing)
+        if opts.scope != "project":
+            return state, changes
+        changes[0].notes.append(
+            "Claude Code 2.1.282 and later ignore the telemetry variables (CLAUDE_CODE_ENABLE_TELEMETRY, OTEL_*) "
+            "in a project's settings files, local ones included, so this install sends its spans and events only "
+            "from older versions; the agent hooks run on every version. Install with --scope user to trace every session"
+        )
+        shared = opts.cwd / self.tool_dir / self.file_name
+        info = (existing.files.get(_pathkey(shared)) if existing else None) or {}
+        user_file = self.home / self.tool_dir / self.file_name
+        if not info.get("keys") or os.path.realpath(shared) == os.path.realpath(user_file):
+            return state, changes
+        if shared.exists():
+            summary = self._remove_owned(shared, info, opts.dry_run)
+            changes.append(
+                Change(
+                    shared,
+                    "; ".join(summary) + " that an earlier project install wrote there",
+                    notes=[f"{shared} held the subscription key; if it was ever committed or shared, rotate the key"],
+                )
+            )
+        state.files = {raw: item for raw, item in state.files.items() if raw != _pathkey(shared)}
+        return state, changes
 
     def prefix(self) -> List[str]:
         return ["env"]
@@ -312,14 +371,17 @@ class GeminiCliInstaller(_JsonKeysInstaller):
         }
 
     def install(self, cfg: SharedConfig, opts: InstallOptions, existing: Optional[VendorState] = None) -> tuple[VendorState, List[Change]]:
-        state, changes = super().install(cfg, opts, existing)
         env_path = self.target(opts, self.home).with_name(".env")
+        mode_before, git_note = _guard_key_file(env_path, opts)
+        state, changes = super().install(cfg, opts, existing)
         text = env_path.read_text() if env_path.exists() else ""
         block = f"OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer {cfg.key}"
         if not opts.dry_run:
-            write_atomic(env_path, replace_marker_block(text, ENV_BEGIN, ENV_END, block), mode=0o600)
+            write_atomic(env_path, replace_marker_block(text, ENV_BEGIN, ENV_END, block), mode=KEY_FILE_MODE)
         state.files = _carry_files(existing, {**state.files, _pathkey(env_path): {"block": [ENV_BEGIN, ENV_END]}})
-        changes.append(Change(env_path, "wrote OTEL_EXPORTER_OTLP_HEADERS between evalkit markers"))
+        changes.append(
+            Change(env_path, "wrote OTEL_EXPORTER_OTLP_HEADERS between evalkit markers", holds_key=True, mode_before=mode_before, git_note=git_note)
+        )
         return state, changes
 
     def uninstall(self, state: VendorState, dry_run: bool) -> List[Change]:
@@ -372,13 +434,23 @@ class CodexInstaller(_GroupHooks):
 
     def install(self, cfg: SharedConfig, opts: InstallOptions, existing: Optional[VendorState] = None) -> tuple[VendorState, List[Change]]:
         path = self.target(opts)
+        if opts.scope == "project":
+            # Codex ignores [otel] in a project's .codex/config.toml, and the block carries the key,
+            # so a project install could only put the key in a file teams commit and send nothing.
+            earlier = existing is not None and _pathkey(path) in existing.files
+            leftover = f"; the block an earlier project install wrote to {path} holds the key: `evalkit coding uninstall --vendor codex` removes it" if earlier else ""
+            raise RuntimeError(
+                "codex reads [otel] only from ~/.codex/config.toml and ignores it in a project's .codex/config.toml, "
+                f"and that block carries the subscription key; install codex with --scope user{leftover}"
+            )
         text = path.read_text() if path.exists() else ""
         if has_toml_table_outside(text, "otel", TOML_BEGIN, TOML_END):
             raise RuntimeError(f"{path} already has an [otel] table outside the evalkit markers; remove or move it first")
+        mode_before = file_mode(path)
         if not opts.dry_run:
-            write_atomic(path, replace_marker_block(text, TOML_BEGIN, TOML_END, self.block(cfg, opts)), mode=0o600)
+            write_atomic(path, replace_marker_block(text, TOML_BEGIN, TOML_END, self.block(cfg, opts)), mode=KEY_FILE_MODE)
         files = {_pathkey(path): {"block": [TOML_BEGIN, TOML_END]}}
-        changes = [Change(path, "wrote [otel] block between evalkit markers")]
+        changes = [Change(path, "wrote [otel] block between evalkit markers", holds_key=True, mode_before=mode_before)]
         hooks = self._hooks(opts)
         if hooks is not None:
             hooks_path, data, info, summary = hooks

@@ -124,9 +124,9 @@ def test_attribute_names_match_the_contract():
 
 def test_the_analysis_version_and_an_interruptions_status_are_carried_when_the_scorecard_has_them():
     card = _scorecard()
-    card["analysis"] = {"version": "timing-v2"}
+    card["analysis"] = {"version": "timing-v3"}
     card["turns"][1]["interruption_status"] = "not_reached"
-    assert call_attributes(card)[NS + "analysis_version"] == "timing-v2"
+    assert call_attributes(card)[NS + "analysis_version"] == "timing-v3"
     assert turn_attributes(card["turns"][1])[NS + "interruption.status"] == "not_reached"
     assert NS + "interruption.status" not in turn_attributes(card["turns"][0])
 
